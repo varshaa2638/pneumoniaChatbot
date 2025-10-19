@@ -1,0 +1,7 @@
+google-generativeai
+python-dotenv
+streamlit
+pillow
+langchain-google-genai
+google-genai
+pytorch
