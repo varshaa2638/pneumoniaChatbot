@@ -4,4 +4,4 @@ streamlit
 pillow
 langchain-google-genai
 google-genai
-pytorch
+
