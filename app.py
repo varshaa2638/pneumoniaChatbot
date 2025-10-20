@@ -1,152 +1,110 @@
 import streamlit as st
-from google import genai
 import os
 from dotenv import load_dotenv
 from PIL import Image
+from ultralytics import YOLO
+from google import genai
+from gtts import gTTS
+import tempfile
+import time
+from streamlit_mic_recorder import speech_to_text
 
-# --- Streamlit Configuration ---
-st.set_page_config(
-    page_title="PneumoCare - personal pneumonia assistant",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
+# --- Load API Key ---
+load_dotenv()
+API_KEY = os.getenv("GOOGLE_API_KEY")
+if not API_KEY:
+    st.error("❌ GOOGLE_API_KEY not found in .env")
+    st.stop()
 
-# --- Gemini Client Setup ---
-@st.cache_resource
-def setup_client():
+client = genai.Client(api_key=API_KEY)
+
+# --- Streamlit config ---
+st.set_page_config(page_title="🩺 PneumoCare Voice Chat", layout="wide")
+st.title("🩺 PneumoCare - Voice & Text Pneumonia Assistant")
+
+# --- Chat History ---
+if "chat_history" not in st.session_state:
+    st.session_state.chat_history = []
+
+# --- Sidebar: Upload X-ray ---
+st.sidebar.header("🩻 Upload Chest X-ray (Optional)")
+uploaded_file = st.sidebar.file_uploader("PNG/JPG", type=['png','jpg','jpeg'])
+detected_img_path = None
+if uploaded_file:
+    input_path = "uploaded_xray.jpg"
+    with open(input_path, "wb") as f:
+        f.write(uploaded_file.read())
+    st.sidebar.image(input_path, caption="🩻 Uploaded X-ray", width=300)
+    detected_img_path = input_path
+
+    model_path = r'C:\Users\Shravya\OneDrive\Documents\major_finall\pneumoniaChatbot\best.pt'
+
     try:
-        api_key = st.secrets["GOOGLE_API_KEY"]
-    except (KeyError, FileNotFoundError):
-        load_dotenv()
-        api_key = os.getenv("GOOGLE_API_KEY")
-    
-    if not api_key:
-        st.error("⚠️ GOOGLE_API_KEY not found. Add to Streamlit secrets or .env file.")
-        st.stop()
-    
-    return genai.Client(api_key=api_key)
-
-# --- Streaming Text Response ---
-def get_text_response_streaming(client, user_input, placeholder):
-    try:
-        response = client.models.generate_content(
-            model="gemini-2.5-flash", 
-            contents=user_input
-        )
-        full_text = response.text
-        displayed_text = ""
-        import time
-        for char in full_text:
-            displayed_text += char
-            placeholder.markdown(displayed_text + "▋")
-            time.sleep(0.02)
-        placeholder.markdown(full_text)
-        return full_text
+        model = YOLO(model_path)
+        results = model(detected_img_path)
+        detected_img_path = "detected_image.jpg"
+        results[0].save(filename=detected_img_path)
+        st.sidebar.image(detected_img_path, caption="📍 Detected Regions", width=300)
     except Exception as e:
-        placeholder.error(f"Error: {str(e)}")
-        return f"Error: {str(e)}"
+        st.sidebar.error(f"❌ YOLO detection failed: {e}")
 
-# --- Streaming Chat Response ---
-def chat_response_streaming(chat_session, user_message, placeholder):
+# --- Display Conversation ---
+st.markdown("### 💬 Conversation")
+for role, text in st.session_state.chat_history:
+    if role == "You":
+        st.markdown(f"🧑 You:** {text}")
+    else:
+        st.markdown(f"🤖 Bot:** {text}")
+
+# --- Voice Input via streamlit-mic-recorder ---
+st.markdown("### 🎙 Voice Input (Click mic and speak)")
+speech_text = speech_to_text(language='en', start_prompt="🎤 Start speaking", stop_prompt="🛑 Stop", just_once=True, key="mic_input")
+
+if speech_text:
+    st.success(f"🗣 You said: {speech_text}")
+    st.session_state.chat_history.append(("You", speech_text))
+    user_message = speech_text
+else:
+    user_message = None
+
+# --- Text Input fallback ---
+user_text_input = st.chat_input("Or type your question here:")
+
+if user_text_input:
+    st.session_state.chat_history.append(("You", user_text_input))
+    user_message = user_text_input
+
+# --- Send message to Gemini ---
+if user_message:
+    response_placeholder = st.empty()
+    context = "\n".join([f"{r}: {m}" for r,m in st.session_state.chat_history[-6:]])
     try:
-        response = chat_session.send_message(message=user_message)
-        full_text = response.text
-        displayed_text = ""
-        import time
-        for char in full_text:
-            displayed_text += char
-            placeholder.markdown(f"**🤖 Bot:** {displayed_text}▋")
-            time.sleep(0.02)
-        placeholder.markdown(f"**🤖 Bot:** {full_text}")
-        return full_text
-    except Exception as e:
-        placeholder.error(f"Error: {str(e)}")
-        return f"Error: {str(e)}"
-
-# --- Main App ---
-def main():
-    client = setup_client()
-    st.title("PneumoCare - personal pneumonia assistant")
-    st.markdown("---")
-
-    # Initialize chat history
-    if "chat_history" not in st.session_state:
-        st.session_state.chat_history = []
-        st.session_state.chat_session = None
-
-    if st.session_state.chat_session is None:
-        try:
-            st.session_state.chat_session = client.chats.create(model='gemini-2.5-flash')
-            st.success(" Chat session started!")
-        except Exception as e:
-            st.error(f" Error creating chat session: {e}")
-            st.stop()
-
-    # Sidebar for uploading X-ray
-    st.sidebar.header("🩻 X-ray Upload (Optional)")
-    uploaded_file = st.sidebar.file_uploader(
-        "Upload Chest X-ray (PNG/JPG)",
-        type=['png', 'jpg', 'jpeg']
-    )
-
-    detected_img_path = None
-    if uploaded_file:
-        # Save and display uploaded X-ray
-        input_path = "uploaded_xray.jpg"
-        with open(input_path, "wb") as f:
-            f.write(uploaded_file.read())
-        st.sidebar.image(input_path, caption="🩻 Uploaded X-ray", width=300)
-        detected_img_path = input_path
-
-        # Run YOLO detection if needed
-        from ultralytics import YOLO
-        model_path = r"E:\Multichatbot_streamlit-main\best.pt"
-        try:
-            model = YOLO(model_path)
-        except Exception as e:
-            st.error(f"❌ Failed to load YOLO model: {e}")
-            st.stop()
-
-        try:
-            results = model(detected_img_path)
-            detected_img_path = "detected_image.jpg"
-            results[0].save(filename=detected_img_path)
-            st.sidebar.image(detected_img_path, caption="📍 Detected Regions", width=300)
-        except Exception as e:
-            st.error(f"❌ YOLO detection failed: {e}")
-            st.stop()
-
-    # --- Chat + Image Analysis in Single Page ---
-    user_message = st.text_area(
-        "Ask anything (text or about uploaded X-ray):",
-        placeholder="Type your message or question here...",
-        height=100
-    )
-
-    if st.button("Send "):
-        if user_message.strip():
-            st.markdown(f"**You:** {user_message}")
-            response_placeholder = st.empty()
-            
-            # If X-ray uploaded, include it in Gemini analysis
-            if detected_img_path:
-                try:
-                    detected_image = Image.open(detected_img_path)
-                    response = client.models.generate_content(
-                        model="gemini-2.5-flash",
-                        contents=[user_message, detected_image]
-                    )
-                    bot_response = response.text
-                except Exception as e:
-                    bot_response = f"❌ Gemini error: {e}"
-            else:
-                # Normal chat without image
-                bot_response = get_text_response_streaming(client, user_message, response_placeholder)
-            
-            st.markdown(f"**🤖 Bot:** {bot_response}")
-            st.session_state.chat_history.append((user_message, bot_response))
+        if detected_img_path:
+            img = Image.open(detected_img_path)
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=[f"Previous conversation:\n{context}\nUser: {user_message}\nAnswer as pneumonia assistant.", img]
+            )
         else:
-            st.warning("⚠️ Please enter a message!")
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=f"Previous conversation:\n{context}\nUser: {user_message}\nAnswer as pneumonia assistant."
+            )
 
-if __name__ == "__main__":
-    main()
+        full_text = response.text
+        displayed_text = ""
+        for c in full_text:
+            displayed_text += c
+            response_placeholder.markdown(f"🤖 Bot:** {displayed_text}▋")
+            time.sleep(0.02)
+        response_placeholder.markdown(f"🤖 Bot:** {full_text}")
+        st.session_state.chat_history.append(("Bot", full_text))
+
+        # --- TTS ---
+        tts = gTTS(full_text)
+        tts_file = tempfile.NamedTemporaryFile(delete=False, suffix=".mp3")
+        tts.save(tts_file.name)
+        st.audio(tts_file.name, format="audio/mp3", start_time=0)
+
+    except Exception as e:
+        st.error(f"❌ Error: {e}")
